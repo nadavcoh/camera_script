@@ -41,7 +41,8 @@ when the camera is plugged in.
    transfers, moving each chunk to **`done`** once rclone reports success.
 7. **Send a push notification** via ntfy on completion, on "nothing to do",
    and on failure (upload errors, or photos held back because GPS removal
-   failed).
+   failed). Every send has a 10 s timeout and up to 3 retries, and a failed
+   notification never stops or fails the run.
 
 ## Folder layout
 
@@ -52,6 +53,17 @@ when the camera is plugged in.
 | `D:\media\photos\vered\inbox` | Working copy, being processed |
 | `D:\media\photos\vered\upload` | Ready to upload |
 | `D:\media\photos\vered\done` | Successfully uploaded |
+| `ntfy_topic.txt` (next to `camera.py`) | Your private ntfy topic; gitignored, never committed |
+
+## Command-line options
+
+Normally the script is run with no arguments (that is how Task Scheduler
+starts it). The only options are for setup:
+
+| Command | Effect |
+|---|---|
+| `python camera.py --generate-topic` | Generates a random ntfy topic (144 bits), saves it to `ntfy_topic.txt`, prints it with the subscribe URL, and exits without touching the camera. Refuses to replace an existing topic. |
+| `python camera.py --generate-topic --force` | Same, but replaces an existing topic (you must re-subscribe to the new one in the ntfy app). |
 
 ## Dependencies
 
@@ -103,6 +115,14 @@ Triggered on camera-arrival (StorSvc device event). Two things to watch:
   landed — its search is content/AI-based, not a filename grep. Check the
   album directly, or use `rclone lsjson gphoto:album/vered_camera` to
   confirm an item exists server-side.
+- Capture times for videos without EXIF come from the card's file times, which
+  the script corrects for Windows' FAT/DST quirk assuming this PC's time zone
+  matches `TZ` (`Asia/Jerusalem`). If the PC's zone ever changes, update `TZ`
+  too, or those names/times will shift.
+- Photos re-imported by the Oct 2026 DST incident (see `CLAUDE.md`) may still
+  exist twice in `originals` and in the Google Photos album; the fix prevents
+  new ones, but cleaning up the old copies is manual (rclone can't delete from
+  Google Photos).
 - The video conversion step transcodes only when a lossless remux fails
   (unsupported audio codec in the MP4 container); otherwise it's a fast,
   lossless container swap.

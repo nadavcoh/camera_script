@@ -254,8 +254,8 @@ for p in [inbox_path, upload_path, done_path]:
     p.mkdir(parents=True, exist_ok=True)
     log(f"Ensured directory exists: {p}")
 
-# Step 1 & 2: Identify files already imported (by capture time, not filename
-# alone -- a swapped/reset SD card can reuse old filenames for brand new
+# Step 1 & 2: Identify files already imported (by size + capture time, not
+# filename -- a swapped/reset SD card can reuse old filenames for brand new
 # photos) and copy the genuinely new ones to inbox, renamed to be collision-proof.
 camera_files = {f.name: f for f in camera_path.iterdir() if f.is_file()}
 

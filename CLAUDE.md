@@ -47,6 +47,11 @@ summer-dated file read 1 hour late, a pure-mtime check matched nothing, and
 same file (size must also match), and `fat_wall_clock()` undoes the quirk
 for the AVI timestamp fallback so canonical names stay stable no matter when
 the script runs. Don't compare raw mtimes without the size + 1 h tolerance.
+`fat_wall_clock()` assumes the PC's time zone rules match `TZ`; if the PC's
+zone ever changes, change `TZ` with it. `originals` and the Google Photos
+album may still hold duplicate copies from that October 2026 incident (the 10
+AVIs also got a wrong-by-1-h canonical name); that is leftover data, not a
+current dedup bug, and cleaning it up is manual.
 
 **Canonical filenames are `YYYYMMDD_HHMMSS_<original name>`**, derived from
 EXIF `DateTimeOriginal` (falling back to mtime with a logged warning if EXIF
@@ -160,6 +165,12 @@ not practical to unit test meaningfully). Verify changes by:
   can't import `win32file`/`winsound`, so that's the ceiling of local
   verification here — real behavior needs testing on the actual Windows
   machine).
+- The helpers that don't touch hardware can be exercised in isolation by
+  `exec`-ing just their source (`already_archived`, `fat_wall_clock`,
+  `notify`, `generate_ntfy_topic`) with a stubbed `requests` and a temp
+  `ntfy_topic.txt`; test `fat_wall_clock` with `datetime.now` patched to both a
+  DST and a non-DST date. `--generate-topic` itself can be run through the stub
+  harness below since it exits before any drive access.
 - Reasoning through the dedup/rename logic against the actual `originals`
   folder contents rather than assuming.
 - For the GPS hold-back and chunked-upload paths, a throwaway Linux harness
