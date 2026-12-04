@@ -143,7 +143,7 @@ Google returns 429s.
 
 **The camera is ejected as a USB device, with a volume-eject fallback.**
 `eject_camera()` maps `CAMERA_DRIVE` -> disk number -> PnP id (PowerShell
-`Win32_DiskDrive`) -> the `USB\\VID_...` ancestor node, then calls
+`Win32_DiskDrive`) -> the `USB\VID_...` ancestor node, then calls
 `CM_Request_Device_EjectW` (same as "Safely Remove Hardware"). The old
 `eject_drive()` only dismounted the volume and left the USB device enumerated
 as a raw volume, which fired a second Storsvc 1001 event (`FileSystem` empty,
