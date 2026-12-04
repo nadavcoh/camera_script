@@ -141,6 +141,16 @@ check `rclone lsd gphoto:album` for duplicates; if rclone rejects a flag it
 fails loudly (non-zero exit), never silently. Tune `UPLOAD_TRANSFERS` down if
 Google returns 429s.
 
+**The camera is ejected as a USB device, with a volume-eject fallback.**
+`eject_camera()` maps `CAMERA_DRIVE` -> disk number -> PnP id (PowerShell
+`Win32_DiskDrive`) -> the `USB\\VID_...` ancestor node, then calls
+`CM_Request_Device_EjectW` (same as "Safely Remove Hardware"). The old
+`eject_drive()` only dismounted the volume and left the USB device enumerated
+as a raw volume, which fired a second Storsvc 1001 event (`FileSystem` empty,
+`ContainsRawVolumes` True) and re-ran the task. Any failure or PnP veto falls
+back to `eject_drive()`. Keep the `ContainsRawVolumes='False'` condition in the
+Task Scheduler trigger either way. Untested on real hardware.
+
 ## Known-fragile areas / things to verify before "fixing"
 
 - **`winsound.PlaySound` failing under Task Scheduler** is not a bug to

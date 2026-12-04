@@ -2,6 +2,7 @@ import argparse
 import re
 import secrets
 import shutil
+import struct
 import subprocess
 from pathlib import Path
 from datetime import datetime, timezone
@@ -67,6 +68,78 @@ def eject_drive(drive_letter: str):
             log(f"Failed to play failure sound (non-fatal): {sound_e}")
 
         notify(f"Failed to eject drive {drive_letter} 😞")
+
+def eject_camera(drive_letter: str):
+    """Eject the camera itself (the USB device node, like "Safely Remove
+    Hardware"), not just the volume. eject_drive() only dismounts the volume
+    and ejects its media, which leaves the USB device enumerated as a raw
+    volume and fires a second Storsvc event. If anything here fails or Windows
+    vetoes the removal, fall back to eject_drive() so behaviour never gets
+    worse than before."""
+    try:
+        # Drive letter -> physical disk number.
+        handle = win32file.CreateFile(
+            f"\\\\.\\{drive_letter}", 0,
+            win32file.FILE_SHARE_READ | win32file.FILE_SHARE_WRITE,
+            None, win32file.OPEN_EXISTING, 0, None)
+        try:
+            out = win32file.DeviceIoControl(
+                handle, winioctlcon.IOCTL_STORAGE_GET_DEVICE_NUMBER, None, 12, None)
+        finally:
+            handle.Close()
+        _dev_type, disk_number, _part = struct.unpack("<III", out)
+
+        # Disk number -> PnP instance id of the disk device.
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             f"(Get-CimInstance Win32_DiskDrive -Filter 'Index={disk_number}').PNPDeviceID"],
+            capture_output=True, text=True, timeout=30)
+        pnp_id = r.stdout.strip()
+        if not pnp_id:
+            raise OSError(f"no PNPDeviceID for disk {disk_number}: {r.stderr.strip()[-200:]}")
+
+        # Walk up to the USB device node (USB\VID_xxxx&PID_xxxx\serial) and
+        # ask PnP to eject it. Loaded lazily so the module imports off Windows.
+        import ctypes
+        from ctypes import wintypes
+        cm = ctypes.WinDLL("cfgmgr32")
+
+        def device_id(inst):
+            buf = ctypes.create_unicode_buffer(512)
+            cm.CM_Get_Device_IDW(inst, buf, 512, 0)
+            return buf.value
+
+        inst = wintypes.DWORD()
+        if cm.CM_Locate_DevNodeW(ctypes.byref(inst), pnp_id, 0) != 0:
+            raise OSError(f"CM_Locate_DevNode failed for {pnp_id}")
+        target = None
+        for _ in range(8):
+            did = device_id(inst)
+            if did.upper().startswith("USB\\VID_") and "&MI_" not in did.upper():
+                target = (inst, did)
+                break
+            parent = wintypes.DWORD()
+            if cm.CM_Get_Parent(ctypes.byref(parent), inst, 0) != 0:
+                break
+            inst = parent
+        if target is None:
+            raise OSError(f"no USB device node above {pnp_id}")
+
+        veto_type = ctypes.c_int(0)
+        veto_name = ctypes.create_unicode_buffer(260)
+        cr = cm.CM_Request_Device_EjectW(target[0], ctypes.byref(veto_type), veto_name, 260, 0)
+        if cr != 0:
+            raise OSError(f"eject of {target[1]} refused (CR={cr}, veto={veto_type.value} {veto_name.value})")
+
+        print(f"Camera {target[1]} ejected ({drive_letter}).")
+        try:
+            winsound.PlaySound(r"C:\Windows\Media\Windows Print complete.wav", winsound.SND_FILENAME)
+        except RuntimeError as e:
+            log(f"Failed to play success sound (non-fatal): {e}")
+        notify(f"Camera ejected 😀")
+    except Exception as e:
+        log(f"Camera eject failed ({e}); falling back to volume eject.")
+        eject_drive(drive_letter)
 
 def log(msg):
     """Print message with timestamp."""
@@ -345,7 +418,7 @@ for fname, fpath in camera_files.items():
 
 # Sefely remove camera
 log("Safely removing camera...")
-eject_drive(CAMERA_DRIVE)
+eject_camera(CAMERA_DRIVE)
 
 pending = resumed_inbox + new_files
 
