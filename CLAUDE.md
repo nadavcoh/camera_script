@@ -117,6 +117,14 @@ run are still uploaded normally). The next run retries it via the resume path
 above. Don't change this to log-and-continue: that would
 upload a photo with its location data.
 
+GPS removal is **batched** (`strip_gps()`, `EXIFTOOL_BATCH_SIZE` = 100): one
+`exiftool` process per batch of files sharing a UTC offset, instead of one per
+file (~33 s of a 50-photo run). A batch is trusted only if exiftool exits 0 AND
+its summary says exactly `len(batch)` image files updated; otherwise that batch
+is re-run file by file so the failing file(s) can be identified and held back.
+Never treat a batch as clean on exit code alone, and never drop the per-file
+fallback: a non-zero batch exit doesn't say *which* file failed.
+
 **Uploads run in chunks, one rclone process per chunk** (`upload_chunk()`,
 `UPLOAD_CHUNK_SIZE` = 50, `UPLOAD_TRANSFERS` = 8, files listed with
 `--files-from-raw`). The old one-`rclone copy`-per-file loop took ~26 s per

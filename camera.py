@@ -1,4 +1,5 @@
 import argparse
+import re
 import secrets
 import shutil
 import subprocess
@@ -172,6 +173,38 @@ def capture_dt_from_canonical_name(canonical_path: Path) -> datetime:
     of re-deriving it (and potentially disagreeing)."""
     date_part, time_part, _ = canonical_path.name.split("_", 2)
     return datetime.strptime(f"{date_part}_{time_part}", "%Y%m%d_%H%M%S")
+
+EXIFTOOL_BATCH_SIZE = 100  # files per exiftool run (keeps the Windows command line short)
+
+def strip_gps(files, offset):
+    """Remove GPS data and set the OffsetTime* tags on `files` with ONE exiftool
+    run, streaming its verbose output to the log. Returns True only if exiftool
+    exited 0 AND reported exactly len(files) image files updated; a False return
+    means at least one file may be unprocessed and the caller must not trust the
+    batch. Raises FileNotFoundError if exiftool is not on PATH."""
+    process = subprocess.Popen(
+        [
+            "exiftool",
+            "-v",
+            "-gps:all=",
+            "-overwrite_original",
+            f"-OffsetTime={offset}",
+            f"-OffsetTimeOriginal={offset}",
+            f"-OffsetTimeDigitized={offset}",
+            *[str(f) for f in files],
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    updated = None
+    for line in process.stdout:
+        print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {line}", end='')
+        m = re.search(r"(\d+) image files? updated", line)
+        if m:
+            updated = int(m.group(1))
+    process.wait()
+    return process.returncode == 0 and updated == len(files)
 
 camera_icon = "📷"
 flash_icon = "✨"
@@ -394,64 +427,62 @@ else:
                 log(f"ffmpeg not found on PATH; skipping conversion for {avi_path.name}. Its date in Google Photos will show the upload time.")
                 break
 
-    # Step 4: ExifTool GPS removal (verbose). A file whose GPS strip fails is
-    # HELD BACK in inbox (never uploaded with its location data); the next run
-    # picks it up again from inbox and retries.
+    # Step 4: ExifTool GPS removal (verbose), batched: one exiftool process per
+    # group of files that share a UTC offset (normally one group, so ~1 process
+    # per EXIFTOOL_BATCH_SIZE files instead of one per file). A batch only counts
+    # as clean if exiftool exits 0 AND reports exactly len(batch) files updated;
+    # anything else re-runs that batch file by file so the offending file(s) can
+    # be identified. A file whose GPS strip fails is HELD BACK in inbox (never
+    # uploaded with its location data); the next run picks it up again from
+    # inbox and retries.
     gps_held = []
     jpg_files = [f for f in pending if f.suffix.upper() == ".JPG"]
     if jpg_files:
-        log("Running ExifTool to remove GPS data (verbose)...")
+        log("Running ExifTool to remove GPS data (verbose, batched)...")
 
-        for idx, jpg in enumerate(jpg_files):
-            file = str(jpg)
-            # Use the capture time already baked into the canonical filename
-            # (derived from EXIF) instead of re-reading it, so a missing tag
-            # can no longer abort the run after files were already archived.
+        # Group by offset. Use the capture time already baked into the canonical
+        # filename (derived from EXIF) instead of re-reading it, so a missing tag
+        # can no longer abort the run after files were already archived.
+        by_offset = {}
+        for jpg in jpg_files:
             try:
                 dt = capture_dt_from_canonical_name(jpg)
             except ValueError:
                 dt = get_capture_dt(jpg)
-            log(f"Capture time for {file}: {dt}")
-
             # Attach timezone (this applies correct DST automatically)
-            dt_local = dt.replace(tzinfo=TZ)
-
-            # Format offset as +HH:MM
-            offset = dt_local.strftime("%z")
+            offset = dt.replace(tzinfo=TZ).strftime("%z")
             offset = offset[:3] + ":" + offset[3:]
+            by_offset.setdefault(offset, []).append(jpg)
 
-            log(f"Setting OffsetTime for {file} to {offset}")
-
-            try:
-                process = subprocess.Popen(
-                    [
-                        "exiftool",
-                        "-v",
-                        "-gps:all=",
-                        "-overwrite_original",
-                        f"-OffsetTime={offset}",
-                        f"-OffsetTimeOriginal={offset}",
-                        f"-OffsetTimeDigitized={offset}",
-                        file,
-                    ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True
-                )
-            except FileNotFoundError:
-                # No exiftool at all: nothing can be stripped, so hold every
-                # remaining JPEG back rather than upload it with GPS data.
-                log("exiftool not found on PATH; holding back all remaining JPEGs (no GPS removal possible).")
-                gps_held.extend(jpg_files[idx:])
+        gps_done = set()
+        exiftool_missing = False
+        for offset, group in by_offset.items():
+            if exiftool_missing:
                 break
-            for line in process.stdout:
-                print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {line}", end='')
-            process.wait()
-            if process.returncode != 0:
-                log(f"ExifTool exited with code {process.returncode}; holding {jpg.name} back from upload.")
-                gps_held.append(jpg)
-            else:
-                log(f"ExifTool finished processing GPS data for {file}")
+            for b in range(0, len(group), EXIFTOOL_BATCH_SIZE):
+                batch = group[b:b + EXIFTOOL_BATCH_SIZE]
+                log(f"Setting OffsetTime to {offset} and removing GPS for {len(batch)} file(s)...")
+                try:
+                    if strip_gps(batch, offset):
+                        gps_done.update(batch)
+                        log(f"ExifTool finished processing GPS data for {len(batch)} file(s)")
+                        continue
+                    log(f"Batch GPS removal was not clean; retrying its {len(batch)} file(s) one by one.")
+                    for jpg in batch:
+                        if strip_gps([jpg], offset):
+                            gps_done.add(jpg)
+                            log(f"ExifTool finished processing GPS data for {jpg}")
+                        else:
+                            log(f"ExifTool failed for {jpg.name}; holding it back from upload.")
+                            gps_held.append(jpg)
+                except FileNotFoundError:
+                    # No exiftool at all: nothing can be stripped, so hold every
+                    # JPEG not yet cleaned back rather than upload it with GPS data.
+                    log("exiftool not found on PATH; holding back all remaining JPEGs (no GPS removal possible).")
+                    exiftool_missing = True
+                    break
+        if exiftool_missing:
+            gps_held.extend(f for f in jpg_files if f not in gps_done and f not in gps_held)
 
     if gps_held:
         held_names = {f.name for f in gps_held}
