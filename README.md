@@ -31,11 +31,19 @@ when the camera is plugged in.
    unproven; the `creation_time` fix is what actually guarantees the
    correct displayed time regardless of whether the experiment does
    anything.
-4. **Eject the camera** safely (Windows volume lock/dismount/eject).
+4. **Eject the camera** as a USB device (the same as "Safely Remove
+   Hardware"): the drive letter is mapped to its disk, then to the camera's
+   `USB\VID_...` device node, and Windows is asked to remove it. If that
+   fails or Windows vetoes it, the script falls back to the older volume
+   lock/dismount/eject (which leaves the USB device present as a raw volume).
 5. **Strip GPS data** from JPEGs and set the correct UTC offset tags
    (`exiftool`), so timestamps display correctly without leaking location.
-   A photo whose GPS removal fails is held back in `inbox` (never uploaded)
-   and retried on the next run.
+   This runs in batches: one `exiftool` process per up to 100 files sharing a
+   UTC offset, instead of one per file. A batch only counts as clean if
+   `exiftool` exits 0 *and* reports every file updated; otherwise that batch
+   is re-run file by file so the failing file can be identified. A photo whose
+   GPS removal fails is held back in `inbox` (never uploaded) and retried on
+   the next run.
 6. **Move to `upload`**, then **upload to Google Photos** via `rclone` into
    the `vered_camera` album, 50 files per `rclone` run with parallel
    transfers, moving each chunk to **`done`** once rclone reports success.
@@ -68,6 +76,8 @@ starts it). The only options are for setup:
 ## Dependencies
 
 - Python 3 with `pywin32`, `requests`
+- Windows PowerShell (built in; used by the camera eject to look up the
+  disk's PnP device id)
 - [`exiftool`](https://exiftool.org/) on `PATH`
 - [`ffmpeg`](https://ffmpeg.org/) on `PATH` (for AVI→MP4 conversion)
 - [`rclone`](https://rclone.org/) on `PATH`, configured with a `gphoto:`
@@ -85,8 +95,27 @@ starts it). The only options are for setup:
 
 ## Task Scheduler setup
 
-Triggered on camera-arrival (StorSvc device event). Two things to watch:
+Triggered on camera-arrival by a StorSvc device event (log
+`Microsoft-Windows-Storsvc/Diagnostic`, event ID 1001). Three things to watch:
 
+- **Trigger filter**: the trigger must match the camera's serial number *and*
+  `ContainsRawVolumes` = `False`. Event 1001 fires twice per session: once
+  when the card arrives (`FileSystem` FAT32, `ContainsRawVolumes` False) and
+  again after the eject (`FileSystem` empty, `ContainsRawVolumes` True). Without
+  the `ContainsRawVolumes` condition the second event re-launches the task
+  after every run. The trigger's event query is:
+
+  ```
+  *[System[Provider[@Name='Microsoft-Windows-Storsvc'] and EventID=1001]]
+  and *[EventData[Data[@Name='SerialNumber']='<camera serial>']]
+  and *[EventData[Data[@Name='ContainsRawVolumes']='False']]
+  ```
+
+  To apply a task definition exported from Task Scheduler (use the same task
+  name so it replaces the old one rather than creating a second task), from an
+  elevated prompt: `schtasks /create /tn "Camera" /xml "Camera.xml" /f`. The
+  exported XML itself is not stored in this repo (it contains account
+  details); re-export it with `schtasks /query /tn "Camera" /xml > Camera.xml`.
 - **Run level**: if set to "Run with highest privileges," the local
   success/failure sound (`winsound.PlaySound`) will reliably fail with
   `RuntimeError: Failed to play sound` — an elevated, event-triggered
@@ -95,11 +124,23 @@ Triggered on camera-arrival (StorSvc device event). Two things to watch:
   crashing the script, but if you want the chime to actually play, try
   running at standard (non-elevated) privilege first, or drop the local
   sound entirely and rely on the ntfy push instead.
-- Only elevate if the volume eject actually requires it for your hardware —
+- Only elevate if the camera eject actually requires it for your hardware —
   test without it first.
 
 ## Known limitations / things to keep an eye on
 
+- The USB-device camera eject hasn't been verified on real hardware yet. On
+  the first run, the log should show `Camera USB\VID_...\... ejected (H:)`;
+  if it shows `Camera eject failed (...); falling back to volume eject`, the
+  message includes why (e.g. a PnP veto naming the process holding the
+  device). Some cameras keep charging after a device eject, since Windows only
+  drops the device node; and it's unknown whether removing the node itself
+  produces another StorSvc event, which is why the `ContainsRawVolumes`
+  filter above stays in place.
+- Batched GPS removal relies on `exiftool`'s `N image files updated` summary
+  line to confirm a batch; if a future `exiftool` version changes that wording,
+  every batch will look unclean and fall back to per-file runs (slower, still
+  safe).
 - The chunked upload (50 files per `rclone` run, parallel transfers) replaced a
   one-`rclone`-process-per-photo loop that took ~26 s per photo. The speedup
   hasn't been measured against real Google Photos yet; if an upload run is

@@ -6,14 +6,16 @@ changes to that single-file shape unless asked otherwise.
 
 ## Environment
 
-- Runs on Windows only (`win32file`, `winioctlcon`, `winsound`), triggered by
-  Task Scheduler on a StorSvc device-arrival event.
+- Runs on Windows only (`win32file`, `winioctlcon`, `winsound`, plus
+  `cfgmgr32` via `ctypes` and PowerShell for the camera eject), triggered by
+  Task Scheduler on a StorSvc event 1001 for the camera's serial number with
+  `ContainsRawVolumes` = `False` (see "Task Scheduler trigger" below).
 - Hardcoded paths throughout (`H:\DCIM\100MEDIA`, `D:\media\photos\vered\...`)
   — this is a personal single-user script, not meant to be generalized/
   parameterized unless explicitly asked.
 - **The camera's drive letter lives in one constant, `CAMERA_DRIVE`** (top of
   `camera.py`). It is used both to build the source path and to eject the
-  volume. Previously the path (`h:`) and the eject call (`"E:"`) were separate
+  camera (`eject_camera()`, falling back to `eject_drive()`). Previously the path (`h:`) and the eject call (`"E:"`) were separate
   literals that could silently disagree, so the eject targeted a different
   drive than the one the photos were read from. Never reintroduce a second
   literal for the drive letter. The camera is `H:`; if it ever mounts as a
@@ -141,6 +143,17 @@ check `rclone lsd gphoto:album` for duplicates; if rclone rejects a flag it
 fails loudly (non-zero exit), never silently. Tune `UPLOAD_TRANSFERS` down if
 Google returns 429s.
 
+**Task Scheduler trigger.** The task's event trigger must keep all three
+conditions: StorSvc provider + EventID 1001, the camera's `SerialNumber`, and
+`ContainsRawVolumes` = `False`. Event 1001 fires on arrival (`FileSystem`
+FAT32, raw False) and again after an eject (`FileSystem` empty, raw True); the
+raw-volumes condition is what stops the post-eject event re-running the task.
+The exported task XML is deliberately not committed (it holds account
+details). Apply a changed definition with `schtasks /create /tn "Camera" /xml
+Camera.xml /f` from an elevated prompt; the task name must stay `Camera` or a
+second task is created and both fire. If a hand-edited XML fails to import,
+check for stray text after `</Task>`.
+
 **The camera is ejected as a USB device, with a volume-eject fallback.**
 `eject_camera()` maps `CAMERA_DRIVE` -> disk number -> PnP id (PowerShell
 `Win32_DiskDrive`) -> the `USB\VID_...` ancestor node, then calls
@@ -198,4 +211,10 @@ not practical to unit test meaningfully). Verify changes by:
   the fake `rclone` logs its args and `--files-from-raw` list), `sed` the
   hardcoded paths in a *copy* of `camera.py` to temp dirs, and run the copy
   twice to confirm a held-back file is retried on the second run. This proves
-  the control flow only, not real rclone/Google Photos behavior.
+  the control flow only, not real rclone/Google Photos behavior. Two details
+  of that harness: the fake `exiftool` must also print an `N image files
+  updated` summary line (and exit 1 if any named file is "bad"), because
+  `strip_gps()` only trusts a batch that reports every file updated; and under
+  the stubs `eject_camera()` always fails and exercises its `eject_drive()`
+  fallback. The real USB eject (`cfgmgr32`, PowerShell lookup) and the
+  Task Scheduler trigger can only be tested on the Windows machine.
